@@ -1,5 +1,10 @@
 ARG GHOST_VERSION=6.44.1
-FROM ghost:${GHOST_VERSION}-alpine
+FROM ghost:${GHOST_VERSION}-alpine AS pagination
+
+COPY pagination/ /tmp/cfa-pagination/
+RUN node /tmp/cfa-pagination/install.js && rm -r /tmp/cfa-pagination
+
+FROM pagination
 
 # Add the Object Store storage adapter.
 ADD --chown=node:node https://github.com/CodeForAfrica/ghost-object-store-storage-adapter.git#3d8cee57597e2712adbfc5e8c5d93322561b4999 content/adapters/storage/object-store

@@ -1,0 +1,92 @@
+'use strict';
+
+const PUBLIC_POST_FILTER = ' from `posts` where (`posts`.`status` = ? and (`posts`.`type` = ? and `posts`.`id` in ' +
+    '(select `posts_tags`.`post_id` from `posts_tags` inner join `tags` on `tags`.`id` = `posts_tags`.`tag_id` ' +
+    'where `tags`.`slug` in (';
+const NEWEST_FIRST = JSON.stringify({'posts.published_at': 'DESC', 'posts.id': 'DESC'});
+const TOTAL = 'cfa_page_total';
+
+function eligiblePage(model, options, knex) {
+    if (model.tableName !== 'posts' || !options.context?.public || knex.client.config.client !== 'mysql2' ||
+        options.orderRaw || JSON.stringify(options.order) !== NEWEST_FIRST || options.groups?.length ||
+        options.columns || options.eagerLoad?.length || options.transacting) {
+        return null;
+    }
+    const limit = Number(options.limit);
+    const page = Number(options.page ?? 1);
+    const offset = (page - 1) * limit;
+    if (![limit, page, offset].every(Number.isSafeInteger) || limit < 1 || page < 1) {
+        return null;
+    }
+
+    // Check what Ghost actually compiled, not just the caller's filter string.
+    // Any extra access predicate, computed field, join or different ordering falls back.
+    const {sql, bindings} = model.query().toSQL();
+    const [status, type, ...tags] = bindings;
+    const placeholders = tags.map(() => '?').join(', ');
+    const projection = /^select ([a-z_]+(?:,[a-z_]+)*) from /.exec(sql)?.[1];
+    if (!projection?.split(',').includes('id') || status !== 'published' || type !== 'post' ||
+        !tags.length || !tags.every(tag => typeof tag === 'string') ||
+        sql !== 'select ' + projection + PUBLIC_POST_FILTER + placeholders + '))))') {
+        return null;
+    }
+    return {limit, page, offset, tags, placeholders};
+}
+
+function pageSource(knex, {limit, offset, tags, placeholders}) {
+    // Count distinct matching IDs via covering indexes. Independently scan newest
+    // posts until the page is full, fetching bodies only for the selected IDs.
+    return knex.raw(`(
+        WITH totals AS (
+            SELECT COUNT(*) AS n FROM posts p FORCE INDEX (posts_type_status_published_at_id_index)
+            STRAIGHT_JOIN (
+                SELECT DISTINCT pt.post_id FROM tags t
+                JOIN posts_tags pt FORCE INDEX (posts_tags_tag_id_post_id_index) ON pt.tag_id = t.id
+                WHERE t.slug IN (${placeholders})
+            ) matches ON matches.post_id = p.id
+            WHERE p.type = 'post' AND p.status = 'published'
+        ), picks AS (
+            SELECT p.id FROM totals gate
+            STRAIGHT_JOIN posts p FORCE INDEX (posts_type_status_published_at_id_index) ON gate.n > ?
+            WHERE p.type = 'post' AND p.status = 'published' AND (
+                SELECT 1 FROM posts_tags pt WHERE pt.post_id = p.id AND pt.tag_id IN (
+                    SELECT id FROM tags WHERE slug IN (${placeholders})
+                ) LIMIT 1
+            ) = 1
+            ORDER BY p.published_at DESC, p.id DESC LIMIT ? OFFSET ?
+        )
+        SELECT totals.n AS cfa_page_total, body.* FROM totals
+        LEFT JOIN picks ON TRUE LEFT JOIN posts body ON body.id = picks.id
+    ) AS posts`, [...tags, offset, ...tags, limit, offset]);
+}
+
+module.exports = async function fetchTagPage(model, options, bookshelf) {
+    const spec = eligiblePage(model, options, bookshelf.knex);
+    if (!spec) {
+        return model.fetchPage(options);
+    }
+
+    // Retain Ghost's projection, ordering, model parsing and eager-loaded relations.
+    model.query().clear('where').from(pageSource(bookshelf.knex, spec)).select(TOTAL);
+    const response = await model.fetchPage({...options, limit: 'all'});
+    const collection = response.collection;
+    const first = collection.at(0);
+    const total = Number(first.get(TOTAL));
+    if (first.id == null) {
+        collection.remove(first);
+    }
+    for (const item of collection.models) {
+        delete item.attributes[TOTAL];
+        delete item._previousAttributes[TOTAL];
+    }
+    const {page, limit} = spec;
+    const pages = Math.max(1, Math.ceil(total / limit));
+    return {collection, pagination: {
+        page,
+        limit,
+        pages,
+        total,
+        next: pages > 1 && page !== pages ? page + 1 : null,
+        prev: pages > 1 && page !== 1 ? page - 1 : null
+    }};
+};
