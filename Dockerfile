@@ -1,8 +1,9 @@
+# Package CfA's pagination changes into Ghost; Ghost applies pending migrations at startup.
 ARG GHOST_VERSION=6.44.1
 FROM ghost:${GHOST_VERSION}-alpine AS pagination
 
 COPY pagination/ /tmp/cfa-pagination/
-RUN node /tmp/cfa-pagination/install.js && rm -r /tmp/cfa-pagination
+RUN node /tmp/cfa-pagination/patch-ghost-image.js && rm -r /tmp/cfa-pagination
 
 FROM pagination
 

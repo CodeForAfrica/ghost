@@ -1,3 +1,5 @@
+// Docker build step: wire the tag pagination handler, schema and migrations into
+// the pinned Ghost image. This script never connects to the database.
 'use strict';
 
 const fs = require('node:fs');
@@ -5,7 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const root = '/var/lib/ghost/current/core/server';
 
-// Fail the image build on upstream drift instead of silently changing another code path.
+// Apply each replacement exactly once, and only to the upstream source we tested.
 function patch(file, digest, replacements) {
     const target = path.join(root, file);
     let source = fs.readFileSync(target, 'utf8');
@@ -33,8 +35,8 @@ for (const file of ['2026-12-04-01-cfa-post-order.js', '2026-12-04-02-cfa-tag-po
 }
 
 const plugins = path.join(root, 'models/base/plugins');
-fs.copyFileSync(path.join(__dirname, 'tag-page.js'), path.join(plugins, 'tag-page.js'));
+fs.copyFileSync(path.join(__dirname, 'paginate-posts-by-tag.js'), path.join(plugins, 'paginate-posts-by-tag.js'));
 patch('models/base/plugins/crud.js', '7080ba771ab6b4e4510d34a6c2cb4a64bac382ea050cf84eb0da8116bc11b755', [
     ['const response = await itemCollection.fetchPage(options);',
-        "const response = await require('./tag-page')(itemCollection, options, Bookshelf);"]
+        "const response = await require('./paginate-posts-by-tag')(itemCollection, options, Bookshelf);"]
 ]);

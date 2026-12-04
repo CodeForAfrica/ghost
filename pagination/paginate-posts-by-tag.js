@@ -1,3 +1,5 @@
+// Runtime handler for public posts filtered by tag and ordered newest first.
+// Requests outside that query shape keep Ghost's stock pagination.
 'use strict';
 
 const PUBLIC_POST_FILTER = ' from `posts` where (`posts`.`status` = ? and (`posts`.`type` = ? and `posts`.`id` in ' +
@@ -6,6 +8,7 @@ const PUBLIC_POST_FILTER = ' from `posts` where (`posts`.`status` = ? and (`post
 const NEWEST_FIRST = JSON.stringify({'posts.published_at': 'DESC', 'posts.id': 'DESC'});
 const TOTAL = 'cfa_page_total';
 
+// Return bound tags and page limits only when the replacement preserves Ghost's filters.
 function eligiblePage(model, options, knex) {
     if (model.tableName !== 'posts' || !options.context?.public || knex.client.config.client !== 'mysql2' ||
         options.orderRaw || JSON.stringify(options.order) !== NEWEST_FIRST || options.groups?.length ||
@@ -33,6 +36,7 @@ function eligiblePage(model, options, knex) {
     return {limit, page, offset, tags, placeholders};
 }
 
+// Build the SQL source for one page, retaining the exact total even when the page is empty.
 function pageSource(knex, {limit, offset, tags, placeholders}) {
     // Count distinct matching IDs via covering indexes. Independently scan newest
     // posts until the page is full, fetching bodies only for the selected IDs.
@@ -60,7 +64,8 @@ function pageSource(knex, {limit, offset, tags, placeholders}) {
     ) AS posts`, [...tags, offset, ...tags, limit, offset]);
 }
 
-module.exports = async function fetchTagPage(model, options, bookshelf) {
+// Choose the query path and return Ghost's usual collection and pagination metadata.
+module.exports = async function paginatePostsByTag(model, options, bookshelf) {
     const spec = eligiblePage(model, options, bookshelf.knex);
     if (!spec) {
         return model.fetchPage(options);
