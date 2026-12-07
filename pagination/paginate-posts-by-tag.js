@@ -2,9 +2,9 @@
 // Requests outside that query shape keep Ghost's stock pagination.
 'use strict';
 
-const PUBLIC_POST_FILTER = ' from `posts` where (`posts`.`status` = ? and (`posts`.`type` = ? and `posts`.`id` in ' +
-    '(select `posts_tags`.`post_id` from `posts_tags` inner join `tags` on `tags`.`id` = `posts_tags`.`tag_id` ' +
-    'where `tags`.`slug` in (';
+const PUBLIC_POSTS = ' from `posts` where (`posts`.`status` = ? and (';
+const TAG_LOOKUP = '`posts`.`id` in (select `posts_tags`.`post_id` from `posts_tags` inner join `tags` ' +
+    'on `tags`.`id` = `posts_tags`.`tag_id` where `tags`.`slug` in (';
 const NEWEST_FIRST = JSON.stringify({'posts.published_at': 'DESC', 'posts.id': 'DESC'});
 const TOTAL = 'cfa_page_total';
 
@@ -25,14 +25,28 @@ function eligiblePage(model, options, knex) {
     // Check what Ghost actually compiled, not just the caller's filter string.
     // Any extra access predicate, computed field, join or different ordering falls back.
     const {sql, bindings} = model.query().toSQL();
-    const [status, type, ...tags] = bindings;
-    const placeholders = tags.map(() => '?').join(', ');
     const projection = /^select ([a-z_]+(?:,[a-z_]+)*) from /.exec(sql)?.[1];
-    if (!projection?.split(',').includes('id') || status !== 'published' || type !== 'post' ||
-        !tags.length || !tags.every(tag => typeof tag === 'string') ||
-        sql !== 'select ' + projection + PUBLIC_POST_FILTER + placeholders + '))))') {
+    if (!projection?.split(',').includes('id') || bindings[0] !== 'published' || bindings.length < 3) {
         return null;
     }
+    const placeholders = bindings.slice(2).map(() => '?').join(', ');
+    const prefix = 'select ' + projection + PUBLIC_POSTS;
+    let tags;
+    switch (sql) {
+    case prefix + '`posts`.`type` = ? and ' + TAG_LOOKUP + placeholders + '))))':
+        if (bindings[1] !== 'post') return null;
+        tags = bindings.slice(2);
+        break;
+    // The theme helper fetches one extra candidate, then excludes the current ID in memory.
+    // IS NOT NULL is redundant on the primary key. A real ID exclusion must not match.
+    case prefix + '(`posts`.`id` is not null and ' + TAG_LOOKUP + placeholders + '))) and `posts`.`type` = ?))':
+        if (bindings.at(-1) !== 'post') return null;
+        tags = bindings.slice(1, -1);
+        break;
+    default:
+        return null;
+    }
+    if (!tags.every(tag => typeof tag === 'string')) return null;
     return {limit, page, offset, tags, placeholders};
 }
 
