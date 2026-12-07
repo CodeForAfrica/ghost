@@ -1,6 +1,10 @@
 ARG GHOST_VERSION=6.44.1
 FROM ghost:${GHOST_VERSION}-alpine
 
+# Add CfA's pagination changes to the image. Ghost runs the migrations at startup.
+COPY pagination/ /tmp/cfa-pagination/
+RUN node /tmp/cfa-pagination/patch-ghost-image.js && rm -r /tmp/cfa-pagination
+
 # Add the Object Store storage adapter.
 ADD --chown=node:node https://github.com/CodeForAfrica/ghost-object-store-storage-adapter.git#3d8cee57597e2712adbfc5e8c5d93322561b4999 content/adapters/storage/object-store
 
